@@ -1,6 +1,7 @@
-import { esc, btn, directions, placeNameAttr, section, checkpointLabel, checkpointPhoto } from './views.js'
-import { candidate, compareFloors, insideMall } from './place-picker.js'
+import { esc, btn, directions, placeNameAttr, section, checkpointLabel, checkpointPhoto, checkpointTitle } from './views.js'
+import { candidate, compareFloors, insideMall, placeFloor } from './place-picker.js'
 import { roundPlan } from './rounds.js'
+import { mountIndoor } from './indoor.js'
 
 const melbourne = { center: { lat: -37.8136, lng: 144.9631 }, zoom: 15 }
 let loader
@@ -164,12 +165,12 @@ async function pickPlace(board, placeId) {
         throw Error('Google doesn’t list this place inside the selected mall. Try another store.')
       point = candidate(place)
       rememberPlace(placeId, {
-        name: point.name, lookup: Promise.resolve({ ...point, photo: place.photos?.[0] ?? null }),
+        name: point.name, floor: point.floor, lookup: Promise.resolve({ ...point, photo: place.photos?.[0] ?? null }),
       })
     }
     if (!current()) return
     if (scheduledPlaces(board.latest).has(placeId)) throw Error('This place is already queued or live.')
-    chooseCheckpoint({ ...point, selectedFloor: selectedFloor(placeId, point) })
+    chooseCheckpoint(point)
   } catch (error) {
     if (current()) message = error.message || 'Could not load this place.'
   } finally {
@@ -233,9 +234,10 @@ function googlePlace(placeId, key) {
       if (mapError) throw Error(mapError)
       const { Place } = await google.maps.importLibrary('places')
       const place = new Place({ id: placeId })
-      await place.fetchFields({ fields: ['displayName', 'location', 'photos'] })
+      await place.fetchFields({ fields: [...pickerFields(), 'photos'] })
       entry.name = place.displayName
-      return { name: entry.name, location: place.location, photo: place.photos?.[0] ?? null }
+      entry.floor = placeFloor(place)
+      return { name: entry.name, floor: entry.floor, location: place.location, photo: place.photos?.[0] ?? null }
     })
     rememberPlace(placeId, entry)
     entry.lookup.catch((error) => {
@@ -248,26 +250,18 @@ function googlePlace(placeId, key) {
 
 function fillPlaceName(node, key) {
   const { placeName: placeId, placeFallback: fallback } = node.dataset
-  const suffix = node.dataset.placeFloor ? ' · Level ' + node.dataset.placeFloor : ''
-  const setName = (name) => {
+  const setName = ({ name, floor } = {}) => {
     if (!node.isConnected) return
-    node.textContent = name
-    if (node.classList.contains('checkpoint-name')) node.title = name
+    const checkpoint = node.classList.contains('checkpoint-name')
+    if (checkpoint && floor && !node.dataset.placeFloor) node.dataset.placeFloor = floor
+    const title = checkpointTitle(name || fallback, node.dataset.placeFloor)
+    node.textContent = title + (!name && /^Checkpoint(?: \d+)?$/.test(fallback) ? ' · name unavailable' : '')
+    if (checkpoint) node.title = node.textContent
   }
-  const knownName = placeDetails.get(placeId)?.name
-  if (knownName) {
-    setName(knownName + suffix)
-    return
-  }
-  const unavailable = () => setName(fallback + suffix + (/^Checkpoint(?: \d+)?$/.test(fallback) ? ' · name unavailable' : ''))
-  if (!key || mapError) {
-    unavailable()
-    return
-  }
-  googlePlace(placeId, key).then(({ name }) => {
-    if (!name) unavailable()
-    else setName(name + suffix)
-  }).catch(unavailable)
+  const known = placeDetails.get(placeId)
+  if (known?.name) return setName(known)
+  if (!key || mapError) return setName()
+  googlePlace(placeId, key).then(setName).catch(() => setName())
 }
 
 export function showPlaceNames(root, key) {
@@ -424,7 +418,7 @@ async function updatePins(board, moderator) {
     }
     const checkpoint = list[i]
     const { location, name = checkpoint.name } = result.value
-    const title = checkpoint.floor ? `${name} · Level ${checkpoint.floor}` : name
+    const title = checkpointTitle(name, checkpoint.floor || result.value.floor)
     const pin = new board.Marker({ map: board.map, position: location, title, gmpClickable: true })
     if (moderator && i < scheduled.length) {
       pin.append(new board.Pin({ background: accent, borderColor: '#364c16', glyphColor: '#364c16' }))
@@ -532,6 +526,7 @@ function mount(board, root, g, moderator) {
 
 export function liveCheckpoints(g) {
   const root = document.querySelector('#live-checkpoint-map')
+  if (root && g.customMapId) return mountIndoor(root, g)
   if (root) mount(boards.player, root, g, false)
   else if (boards.player.map && !g.checkpoints?.length && boards.player.latest) {
     boards.player.latest = { ...boards.player.latest, checkpoints: [] }
@@ -552,8 +547,10 @@ function upcomingRounds(g) {
     const group = g.queue.slice(offset, offset + count)
     offset += count
     const list = group.map((checkpoint) => `<article class="checkpoint-card">${checkpointPhoto(checkpoint)}<div class="checkpoint-details">
-      <div class="row"><b class="checkpoint-name" title="${esc(checkpoint.name)}"${placeNameAttr(checkpoint)}>${checkpointLabel(checkpoint)}</b>
-      ${btn('removeQueuedCheckpoint', 'Remove', checkpoint.id, 'small flat')}</div>${directions(checkpoint)}</div></article>`).join('')
+      <b class="checkpoint-name" title="${esc(checkpoint.name)}"${placeNameAttr(checkpoint)}>${checkpointLabel(checkpoint)}</b>
+      <div class="row">${directions(checkpoint)}
+      ${checkpoint.storeId ? btn('locateStore', 'Show on map', checkpoint.storeId, 'small') : ''}
+      ${btn('removeQueuedCheckpoint', 'Remove', checkpoint.id, 'small flat')}</div></div></article>`).join('')
     const duration = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
     groups.push(section('Round ' + round,
       `<p${group.length < count ? ' class="warn"' : ''}>${group.length} / ${count} ${count === 1 ? 'checkpoint' : 'checkpoints'} · ${duration}</p>
@@ -580,12 +577,8 @@ function visibleCandidates(board) {
   return board.floor == null ? board.candidates : board.candidates.filter((item) => item.floor === board.floor)
 }
 
-// Carry a moderator's explicit level selection through to the live round.
-export function selectedFloor(placeId, point) {
-  const board = boards.moderator
-  if (!board.latest.mallPlaceId || !board.floor) return
-  const result = point ?? board.candidates.find((item) => item.placeId === placeId)
-  if (result?.floor === board.floor) return board.floor
+export function resultFloor(placeId) {
+  return boards.moderator.candidates.find((item) => item.placeId === placeId)?.floor || undefined
 }
 
 function refreshResults(board) {
@@ -610,13 +603,16 @@ function renderResults(board) {
     board.results.replaceChildren()
     return
   }
-  const list = results.map((point) => `<article class="checkpoint-card">
-    ${checkpointPhoto(point)}<div class="checkpoint-details">
-      <h3 class="checkpoint-name" title="${esc(point.name)}">${esc(point.name)}</h3>
-      ${point.floor || board.latest.mallPlaceId ? `<small>${esc(label(point.floor))}</small>` : ''}
-      <p>${esc(point.address)}</p>
-      ${btn('queueResult', 'Add to queue', point.placeId, 'primary small')}
-    </div></article>`).join('')
+  const list = results.map((point) => {
+    const title = esc(checkpointTitle(point.name, point.floor))
+    return `<article class="checkpoint-card">
+      ${checkpointPhoto(point)}<div class="checkpoint-details">
+        <h3 class="checkpoint-name" title="${title}"${placeNameAttr(point)}>${title}</h3>
+        ${!point.floor && board.latest.mallPlaceId ? '<small>Floor unknown</small>' : ''}
+        <p>${esc(point.address)}</p>
+        ${btn('queueResult', 'Add to queue', point.placeId, 'primary small')}
+      </div></article>`
+  }).join('')
   const note = floors.some(Boolean) ? '<p>Filter blue pins and results by floor.</p>'
     : board.latest.mallPlaceId ? '<p>Google hasn’t listed floors for these results.</p>' : ''
   const scroll = board.results.scrollTop
@@ -629,6 +625,21 @@ export function renderCheckpoints(g) {
   const root = document.querySelector('#checkpoints')
   if (!root) return
   const board = boards.moderator
+  const finished = g.phase === 'finished'
+  const locked = Boolean(g.queue.length)
+  const setup = g.phase === 'lobby'
+  const lockedNote = setup && locked ? '<p>Remove queued checkpoints before changing the play area.</p>' : ''
+  if (g.customMapId) {
+    board.pick = null
+    board.candidates = []
+    board.floor = null
+    root.innerHTML = `<div class="row"><h1>Checkpoints</h1>
+      ${setup ? `<div class="actions">${btn('chooseCustomMap', 'Change map', '', 'small', locked)}
+        ${btn('clearMall', 'Use city map', '', 'small flat', locked)}</div>` : ''}</div>
+      ${lockedNote}<div id="checkpoint-map"></div>${finished ? '' : upcomingRounds(g)}`
+    mountIndoor(root.querySelector('#checkpoint-map'), g)
+    return
+  }
   if (board.latest?.id !== g.id && board.map && !g.mallPlaceId) {
     board.map.moveCamera(melbourne)
   }
@@ -641,17 +652,17 @@ export function renderCheckpoints(g) {
     if (board.search) board.search.reset()
   }
   board.candidates = board.candidates.filter((candidate) => !scheduled.has(candidate.placeId))
-  const finished = g.phase === 'finished'
   const mapButtons = Boolean(g.mapsKey)
-  const mallControls = g.phase === 'lobby' && mapButtons
-    ? btn('chooseMall', g.mallPlaceId ? 'Change mall' : 'Choose mall', '', 'small', Boolean(g.queue.length)) +
-      (g.mallPlaceId ? btn('clearMall', 'Use city map', '', 'small flat', Boolean(g.queue.length)) : '')
+  const mallControls = setup
+    ? btn('chooseCustomMap', 'Custom map', '', 'small', locked) +
+      (mapButtons ? btn('chooseMall', g.mallPlaceId ? 'Change mall' : 'Choose mall', '', 'small', locked) : '') +
+      (g.mallPlaceId ? btn('clearMall', 'Use city map', '', 'small flat', locked) : '')
     : ''
   root.innerHTML = `<h1>Checkpoints</h1>
     ${mallControls || g.mallPlaceId ? `<div class="row space">
       <span>${g.mallPlaceId ? `<b${placeNameAttr({ placeId: g.mallPlaceId, name: 'Shopping mall' })}>Shopping mall</b>` : 'City map'}</span>
       <div class="actions">${mallControls}</div></div>` : ''}
-    ${mallControls && g.queue.length ? '<p>Remove queued checkpoints before changing the play area.</p>' : ''}
+    ${lockedNote}
     <div id="checkpoint-map"></div>
     ${mapButtons && (g.checkpoints.length || (!finished && g.queue.length)) ? `<p class="checkpoint-map-key">Green pins: ${g.checkpoints.length ? 'current' : 'next'} round</p>` : ''}
     ${finished ? '' : `
@@ -726,8 +737,8 @@ export async function findCheckpoints({ random = false, query = '' } = {}) {
   if (query || random) board.floor = null
   board.feedback.textContent = ''
   board.candidates = random ? results.slice(0, 3) : results.sort((a, b) => compareFloors(a.floor, b.floor))
-  for (const { name, location, placeId } of board.candidates)
-    rememberPlace(placeId, { name, lookup: Promise.resolve({ name, location }) })
+  for (const { name, location, placeId, floor } of board.candidates)
+    rememberPlace(placeId, { name, floor, lookup: Promise.resolve({ name, location, floor }) })
   refreshResults(board)
   return board.candidates.length
 }

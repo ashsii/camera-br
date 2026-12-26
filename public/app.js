@@ -1,7 +1,9 @@
-import { btn, esc, feedPageSize, image, eventMessage, gamePhotoTargets, placeNameAttr, playerName, playerWithTeam, render, checkpointLabel, checkpointPhoto, teamName, teams, when } from './views.js'
-import { renderCheckpoints, liveCheckpoints, findCheckpoints, findMalls, clearCheckpointResults, showPlaceNames, showPlacePhotos, selectFloor, selectedFloor } from './maps.js'
+import { btn, esc, feedPageSize, newFeedItemIds, image, eventMessage, gamePhotoTargets, placeNameAttr, playerName, playerWithTeam, render, checkpointLabel, checkpointPhoto, checkpointTitle, teamName, teams, when } from './views.js'
+import { renderCheckpoints, liveCheckpoints, findCheckpoints, findMalls, clearCheckpointResults, showPlaceNames, showPlacePhotos, selectFloor, resultFloor } from './maps.js'
 import { compress, getJSON } from './media.js'
 import { roundPlan } from './rounds.js'
+import { customMaps } from './custom-maps.js'
+import { locateStore } from './indoor.js'
 
 const $ = (s) => document.querySelector(s)
 const app = $('#app'),
@@ -32,8 +34,7 @@ let toastTimer,
   chatAttempt,
   submitHandler
 let chatDraft = ''
-let gameActivity = false
-let gameActivityTimer
+const unreadGameItems = new Set()
 let hideChat = sessionStorage.getItem('hideFeedChat') === 'true'
 let chatCooldownTimer
 let feedLimit = feedPageSize
@@ -310,12 +311,11 @@ function checkpointForm(point) {
   show(
     'Queue a checkpoint',
     `<div class="checkpoint-card">${checkpointPhoto(point)}<div class="checkpoint-details">
-      <h3${placeNameAttr(point)}>${esc(point.name || 'Google Maps landmark')}</h3>
-      ${point.floor ? `<b>Level ${esc(point.floor)}</b>` : ''}
+      <h3${placeNameAttr(point)}>${esc(checkpointTitle(point.name || 'Google Maps landmark', point.floor))}</h3>
       <p>${esc(point.address)}</p>
     </div></div>`,
     async () => {
-      await send({ action: 'queueCheckpoint', placeId, mallPlaceId: modalState.mallPlaceId, floor: point.selectedFloor })
+      await send({ action: 'queueCheckpoint', placeId, mallPlaceId: modalState.mallPlaceId, floor: point.floor || undefined })
       close()
       toast('Checkpoint added to the queue')
     },
@@ -339,22 +339,8 @@ function teamForm(team) {
     }
   )
 }
-function clearGameActivity() {
-  clearTimeout(gameActivityTimer)
-  gameActivity = false
-  const gameTab = app.querySelector('.game-dock [data-id="Game"]')
-  gameTab?.classList.remove('has-activity')
-  gameTab?.removeAttribute('aria-label')
-}
-function showGameActivity() {
-  gameActivity = true
-  clearTimeout(gameActivityTimer)
-  if (tab === 'Game') gameActivityTimer = setTimeout(clearGameActivity, 4000)
-}
 function setTab(name) {
-  if (!g.mod) {
-    if (tab === 'Game' || name === 'Game') clearGameActivity()
-  }
+  if (name === 'Game') unreadGameItems.clear()
   if (tab !== name) window.scrollTo(0, 0)
   tab = name
   paint()
@@ -482,6 +468,26 @@ async function action(act, value) {
     case 'photo':
       show('Photo', `<img src="${image(value)}" alt="Game photo" class="preview">`)
       break
+    case 'chooseCustomMap':
+      show('Choose a custom map', customMaps.map((map) => {
+        const area = map.floors.length === 1 ? map.plans[map.defaultFloor].title : map.floors.length + ' floors'
+        return `<button type="button" class="choice map-choice" data-do="selectCustomMap" data-id="${esc(map.id)}"
+          aria-pressed="${g.customMapId === map.id}">
+          ${esc(map.name)}<small>${esc(area)} · ${map.stores.length} locations</small>
+        </button>`
+      }).join('') + '<small>All custom maps work without a Google Maps key.</small>')
+      break
+    case 'selectCustomMap':
+      await send({ action: 'setMallMode', customMapId: value })
+      close()
+      break
+    case 'locateStore':
+      locateStore(value)
+      break
+    case 'queueStore':
+      await send({ action: 'queueCheckpoint', storeId: value })
+      toast('Checkpoint added to the queue')
+      break
     case 'chooseMall':
       show('Choose a shopping mall',
         field('Mall name', 'query', '', 'search', 'required maxlength="160"'),
@@ -513,7 +519,7 @@ async function action(act, value) {
       clearCheckpointResults()
       break
     case 'queueResult':
-      await send({ action: 'queueCheckpoint', placeId: value, mallPlaceId: g.mallPlaceId, floor: selectedFloor(value) })
+      await send({ action: 'queueCheckpoint', placeId: value, mallPlaceId: g.mallPlaceId, floor: resultFloor(value) })
       toast('Checkpoint added to the queue')
       break
     case 'upcomingRoundSettings': {
@@ -621,7 +627,7 @@ function paint() {
   const previousSettingsForms = app.querySelectorAll('#start-game, .round-settings')
   const focused = document.activeElement
   if (previousChat?.form?.dataset.match === g.id) chatDraft = previousChat.value
-  app.innerHTML = render(g, tab, gameActivity, hideChat, feedLimit)
+  app.innerHTML = render(g, tab, unreadGameItems.size, hideChat, feedLimit)
   const roster = modal.querySelector('#team-roster')
   if (roster) {
     const updated = teams(g)
@@ -660,6 +666,7 @@ function paint() {
   const results = app.querySelector('.picker-results')
   if (results && resultScroll) results.scrollTop = resultScroll
   liveCheckpoints(g)
+  if (focused?.isConnected && focused.closest('.indoor')) focused.focus({ preventScroll: true })
   showPlaceNames(app, g.mapsKey)
   showPlacePhotos(app, g.mapsKey)
   updateChatSend()
@@ -675,16 +682,14 @@ function accept(next) {
   $('#offline').hidden = true
   if (!old || old.id !== g.id || old.mod !== g.mod || old.me !== g.me) {
     close()
-    clearGameActivity()
+    unreadGameItems.clear()
     chatDraft = ''
     if (!old || old.mod !== g.mod || old.me !== g.me) feedLimit = feedPageSize
     tab = g.mod ? 'Queue' : 'Game'
   } else if (old.version === g.version) {
     return
-  } else if (!g.mod) {
-    const previous = new Set((old.feed ?? []).map((entry) => entry.id ?? entry.photo))
-    const newPin = g.pinnedMessage && g.pinnedMessage.id !== old.pinnedMessage?.id
-    if (newPin || g.feed?.some((entry) => (!hideChat || entry.kind !== 'chat') && !previous.has(entry.id ?? entry.photo))) showGameActivity()
+  } else if (g.me && tab !== 'Game') {
+    for (const id of newFeedItemIds(old, g, hideChat)) unreadGameItems.add(id)
   }
   const wasEntry = old && !old.me && !old.mod && !g.me && !g.mod
   if (!wasEntry) paint()
@@ -931,12 +936,22 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('online', refresh)
 if (window.visualViewport) {
   const viewport = window.visualViewport
+  let keyboardOpen = false
   const positionChatDock = () => {
-    const composing = document.activeElement?.matches('.game-dock #feed-chat input')
-    const inset = composing ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0
-    const scroller = feedScroller(app.querySelector('.event-feed ol'))
-    const followFeed = atFeedBottom(scroller)
+    const page = app.querySelector('.game-feed-page')
+    const dock = page?.querySelector('.game-dock:has(#feed-chat input:focus)')
+    const open = !!dock && Math.round(viewport.height * viewport.scale) < window.innerHeight
+    const inset = open ? Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) : 0
+    const scroller = feedScroller(page?.querySelector('.event-feed ol'))
+    const followFeed = (open && !keyboardOpen) || atFeedBottom(scroller)
+    keyboardOpen = open
     document.documentElement.style.setProperty('--chat-keyboard-inset', `${inset}px`)
+    if (open) {
+      const dockClearance = window.innerHeight - dock.getBoundingClientRect().top
+      page.style.setProperty('--chat-feed-padding', `calc(${dockClearance}px + 8px - env(safe-area-inset-bottom))`)
+    } else {
+      page?.style.removeProperty('--chat-feed-padding')
+    }
     if (scroller && followFeed) scroller.scrollTop = scroller.scrollHeight
   }
   viewport.addEventListener('resize', positionChatDock)

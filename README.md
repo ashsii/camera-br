@@ -59,9 +59,82 @@ existing Node 24 runtime instead, run `node server.mjs` from this directory.
   `.local/node.exe`. No automatic firewall changes. The PC address can change
   when the network changes. If multiple adapters appear, use the address
   belonging to the phone's router. Override the default port via `.env`.
-- Selecting checkpoints requires Google Maps, an internet connection, and a
-  configured key.
-- The **Checkpoints** map opens in Melbourne CBD. Moderators can pan and zoom.
+- The default city map opens in Melbourne CBD. Choosing Google places needs
+  an internet connection and a configured Maps key. Built-in maps work without
+  a key. All players still need a connection to the game server.
+
+### Play on a custom map
+
+In the lobby, the moderator opens **Checkpoints → Custom map → Emporium Melbourne**.
+Players get the same map automatically. To change maps, remove queued checkpoints
+first. **Use city map** switches back to Google Maps. Resetting a game keeps the
+chosen map.
+
+- Select a floor, drag to pan, pinch or scroll to zoom, and press **Fit** for
+  the whole floor. **Expand** opens a larger map. The keyboard controls are the
+  arrow keys, +, − and Home. Search covers every floor.
+- Tap a location to see its name, level and **Map Directions**. Moderators
+  can add it to the queue. **In view** draws up to three locations whose
+  centres are visible on this floor. **Whole mall** samples across all floors.
+  Both skip live and queued locations. Review the results and queue the ones
+  you want. Tap a result name to see it on the map.
+- Lime marks live checkpoints and blue marks queued locations for moderators.
+  Players get a list sorted by floor. **This floor only** filters it to the
+  selected floor. **Show on map** jumps directly to a live checkpoint.
+- The built-in map is schematic. Store positions, corridors and access points
+  are approximate. Check the current signs before choosing a route.
+  Google Maps opens a walking destination for the business and shopping centre.
+  Indoor routing and a particular floor are not guaranteed.
+
+The [Emporium data](./public/emporium.js) covers 169 listings in the
+[centre directory](https://www.emporiummelbourne.com.au/opening-hours), including
+services and dining. [UNIQLO](https://www.emporiummelbourne.com.au/stores/uniqlo)
+has three floor-specific locations. The layout uses the
+[centre map](https://www.emporiummelbourne.com.au/directions/centre-map),
+[Vicinity floor overview](https://a.storyblok.com/f/129601/x/f0c9216941/emporium-melbourne-leasing-fact-sheet-31-dec-2025.pdf#page=2)
+and an [older directory plan](https://www.australia-shoppings.com/uploads/mallplans/emporium-melbourne-plan1.jpg)
+as references. It is a local snapshot. Confirm [Elka Collective](https://www.emporiummelbourne.com.au/stores/elka-collective)
+before using it, as its Level 2 placement is provisional.
+
+### Adding another custom map
+
+Create a module under `public/`, then import its configuration and add it to
+the `customMaps` array in [custom-maps.js](./public/custom-maps.js). The same
+registry supplies the picker, game validation, directions, and both map views.
+For example, a single-level venue can use this configuration.
+
+```js
+export const gardens = {
+  id: 'gardens',
+  name: 'Example Gardens',
+  address: '1 Example Street, Melbourne VIC',
+  frame: [0, 0, 800, 600],
+  levels: [{
+    code: '', title: 'Gardens',
+    units: [
+      ['oak', 'Old Oak', 80, 40, 140, 90],
+      ['cafe', 'Garden Cafe', 450, 300, 170, 90, 'Garden|Cafe', 'dining'],
+    ],
+  }],
+}
+```
+
+- Give the map and its locations stable URL-safe IDs. A checkpoint uses the
+  map ID, floor code and location ID together. Preserve them when updating names.
+- List floors in display order with short codes like `B1`, `G`, `M` or `1`.
+  An empty code omits the level label on a single-level map. `defaultFloor`
+  selects the initial code. Each floor can override the map's `frame`.
+- The frame and unit rectangles use SVG coordinates in the order x, y, width,
+  height, measured from the upper left. Each unit starts with its ID and name,
+  then those four numbers. Optional fields follow for the map label (use
+  `|` between lines), colour style (`shop`, `anchor` or `dining`) and a Google
+  Maps destination string. The rectangle centre is the target for zoom and draws.
+- Optional floor fields include an SVG path `outline`, local SVG `artwork`,
+  `signs` as [x, y, text, rotation], and pairs of coordinates for `lifts` and
+  `escalators`. `shapes` maps location IDs to SVG paths relative to each unit.
+  `notes` adds details to search and selection results. At the map level,
+  `locationType`, `drawAll` and `directory` customise the wording and link.
+- Run `node --test` to check the registry, floor bounds and overlapping units.
 
 ### Set up Google Maps
 
@@ -98,9 +171,9 @@ only offer places Google lists inside that mall. Text searches and draws cover
 the whole mall; **Browse here** uses the current view. When Google supplies
 floor information in addresses, results are sorted by level. Tap a level to filter
 the blue pins and result cards, **?** for unknown floors, or **All** to reset.
-When you queue a matching place with a mall level selected, that level appears
-in the queue and during play. These filters do not change Google’s underlying
-map labels or display indoor floor plans.
+On both city and mall maps, **Checkpoints** shows the level beside each
+checkpoint name when Google lists one. This works with **All** selected.
+The filters do not change Google’s underlying map labels or display indoor floor plans.
 
 ### Stop, reset or remove
 

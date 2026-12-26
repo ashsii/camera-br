@@ -1,5 +1,6 @@
 import { freeMissLimit, roundPlan } from './rounds.js'
 import { nameMentions } from './name-mentions.js'
+import { customMap, storeAt } from './custom-maps.js'
 
 export const esc = (v) =>
   String(v ?? '').replace(
@@ -28,14 +29,17 @@ export function eventMessage({ message, mentions = [] }) {
 }
 const mentionedText = (g, message) => eventMessage({ message, mentions: nameMentions(message, g.teams, g.players) })
 export const when = (n) => new Date(n).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-export const placeNameAttr = (s) => s.placeId
-  ? ` data-place-name="${esc(s.placeId)}" data-place-fallback="${esc(s.name || 'Checkpoint')}"${s.floor ? ` data-place-floor="${esc(s.floor)}"` : ''}`
-  : ''
-export const checkpointLabel = (s) => esc(s.placeId && /^Checkpoint(?: \d+)?$/.test(s.name)
-  ? 'Loading landmark…' : s.name)
-const checkpointName = (name, placeId) => placeId
+export const placeNameAttr = (s) => (s.placeId
+  ? ` data-place-name="${esc(s.placeId)}" data-place-fallback="${esc(s.name || 'Checkpoint')}"` : '') +
+  (s.floor ? ` data-place-floor="${esc(s.floor)}"` : '')
+export const checkpointTitle = (name, floor) => floor ? `${name} · Level ${floor}` : name
+export function checkpointLabel({ name, placeId, floor }) {
+  const loading = placeId && /^Checkpoint(?: \d+)?$/.test(name)
+  return esc(checkpointTitle(loading ? 'Loading landmark…' : name, floor))
+}
+const checkpointName = (name, placeId, floor) => placeId
   ? `<span${placeNameAttr({ name, placeId })} data-defer-place-name>${checkpointLabel({ name: name || 'Checkpoint', placeId })}</span>`
-  : esc(name)
+  : esc(checkpointTitle(name, floor))
 export const checkpointPhoto = (s) => s.placeId
   ? `<figure class="checkpoint-photo" data-checkpoint-photo="${esc(s.placeId)}" hidden></figure>`
   : ''
@@ -66,11 +70,15 @@ const avatar = (t) => t.icon
 export const section = (name, content, aside = '') =>
   `<section><div class="row"><h2>${esc(name)}</h2>${aside}</div>${content}</section>`
 export function directions(s) {
+  const store = s.storeId && storeAt(s.customMapId, s.storeId)
+  const destination = s.storeId ? store?.destination ?? s.name
+    : s.placeId ? s.name : `${s.lat},${s.lng}`
   const params = new URLSearchParams({
-    api: '1', destination: s.placeId ? s.name : `${s.lat},${s.lng}`, travelmode: 'walking',
+    api: '1', destination, travelmode: 'walking',
   })
   if (s.placeId) params.set('destination_place_id', s.placeId)
-  return `<a target="_blank" rel="noreferrer" href="https://www.google.com/maps/dir/?${esc(params)}">Map Directions</a>`
+  const link = `<a target="_blank" rel="noreferrer" href="https://www.google.com/maps/dir/?${esc(params)}">Map Directions</a>`
+  return store?.note ? `<div><small class="warn">${esc(store.note)}</small>${link}</div>` : link
 }
 export function join() {
   return `<div class="join">
@@ -190,11 +198,18 @@ function playerRoundDetails(g, p, needsCheckIn, won) {
 const photoPrompt = (g) => g.phase === 'live' && g.prompt
   ? '<p class="prompt">Photo prompt: ' + mentionedText(g, g.prompt) + '</p>' : ''
 function playerCheckpoints(g, prompt) {
-  const cards = g.checkpoints.map((x) => `<article class="checkpoint-card">
-    ${checkpointPhoto(x)}<div class="checkpoint-details"><h3 class="checkpoint-name" title="${esc(x.name)}"${placeNameAttr(x)}>${checkpointLabel(x)}</h3>${directions(x)}</div>
+  const floors = customMap(g.customMapId)?.floors
+  const checkpoints = floors ? [...g.checkpoints].sort((a, b) => floors.indexOf(a.floor) - floors.indexOf(b.floor)) : g.checkpoints
+  const cards = checkpoints.map((x) => `<article class="checkpoint-card"${x.storeId ? ` data-store-floor="${esc(x.floor)}"` : ''}>
+    ${checkpointPhoto(x)}<div class="checkpoint-details"><h3 class="checkpoint-name" title="${esc(x.name)}"${placeNameAttr(x)}>${checkpointLabel(x)}</h3>
+    ${x.storeId ? `<div class="row">${directions(x)}${btn('locateStore', 'Show on map', x.storeId, 'small')}</div>` : directions(x)}</div>
     </article>`).join('')
   return `<section id="player-checkpoints"><h2>Checkpoints</h2>${prompt}
-    ${cards ? '<div id="live-checkpoint-map"></div>' + cards : '<p>No active checkpoints.</p>'}</section>`
+    ${cards || g.customMapId ? '<div id="live-checkpoint-map"></div>' : ''}
+    ${cards && floors?.length > 1 ? `<div class="floor-filter"><h3>Live checkpoints</h3>
+      <label class="checkbox"><input type="checkbox">This floor only</label></div>
+      <p class="floor-empty" hidden>No live checkpoints on this floor.</p>` : ''}
+    ${cards || '<p>No active checkpoints.</p>'}</section>`
 }
 const titles = {
   live: 'In play',
@@ -297,7 +312,7 @@ function submissionQueue(g) {
       const landmark = check.checkpointName
       details = [
         team && submitter ? 'Check-in by ' + submitter : 'Check-in',
-        checkpointName(landmark, check.placeId),
+        checkpointName(landmark, check.placeId, check.floor),
       ].filter(Boolean).join(' · ')
       if (pendingCheck) {
         actions = `<div class="actions">${btn('approveCheck', 'Approve', photo.id, 'primary')}${btn('denyCheck', 'Deny', photo.id, 'dangertext')}</div>`
@@ -332,7 +347,7 @@ function chatAlignment(entry, ownTeam) {
 }
 function eventCards(events, { moderator = false, ownTeam = null, pinnedId = null } = {}) {
   return events.map((entry) => {
-    if (entry.kind === 'gameResult') {
+    if (entry.kind === 'gameStart' || entry.kind === 'immunityStart' || entry.kind === 'gameResult') {
       return `<li class="feed-result"><strong>${eventMessage(entry)}</strong></li>`
     }
     if (entry.kind === 'roundStart') {
@@ -346,7 +361,7 @@ function eventCards(events, { moderator = false, ownTeam = null, pinnedId = null
       const pinned = entry.id === pinnedId
       return `<li class="chat-message${pinned ? ' pinned-message' : ''}${chatAlignment(entry, ownTeam)}">${chatMessage(entry, moderator && !entry.archived, pinned)}</li>`
     }
-    const checkpoint = entry.checkpoint ? ' at ' + checkpointName(entry.checkpoint, entry.placeId) + '.' : ''
+    const checkpoint = entry.checkpoint ? ' at ' + checkpointName(entry.checkpoint, entry.placeId, entry.floor) + '.' : ''
     const message = `<span class="feed-card-message">${eventMessage(entry)}${checkpoint}</span>`
     const time = entry.time != null ? '<small>' + when(entry.time) + '</small>' : ''
     return `<li>${entry.photo
@@ -384,8 +399,21 @@ function gameHeader(status, tools) {
   return `<div class="game-feed-header">${status}${tools}</div>`
 }
 export const feedPageSize = 50
+const visibleFeed = (g, hideChat) => (g.feed ?? []).filter((entry) => !hideChat || entry.kind !== 'chat')
+const feedItemId = (entry) => entry.id ?? entry.photo
+export function newFeedItemIds(previous, current, hideChat) {
+  const known = new Set((previous.feed ?? []).map(feedItemId))
+  const added = new Set()
+  for (const entry of visibleFeed(current, hideChat)) {
+    const id = feedItemId(entry)
+    if (!entry.archived && id && !known.has(id)) added.add(id)
+  }
+  const pin = current.pinnedMessage?.id
+  if (pin && pin !== previous.pinnedMessage?.id) added.add(pin)
+  return added
+}
 function eventFeed(g, hideChat, limit, ownTeam) {
-  const entries = (g.feed ?? []).filter((entry) => !hideChat || entry.kind !== 'chat')
+  const entries = visibleFeed(g, hideChat)
   const rows = eventCards(entries.slice(0, limit).reverse(), { moderator: g.mod, ownTeam, pinnedId: g.pinnedMessage?.id })
   const older = entries.length > limit ? `<li class="feed-older">${btn('olderFeed', 'Show older entries', '', 'small')}</li>` : ''
   return `<section class="event-feed">
@@ -436,20 +464,21 @@ function eventHistory(g) {
     ${g.mod ? btn('clearGameData', 'Delete all data', '', 'danger small') : ''}</div>
     ${games || '<p>No games recorded yet.</p>'}`
 }
-function navigation(g, tab, newActivity, count) {
+function navigation(g, tab, unreadCount, count) {
   const pages = g.mod ? ['Queue', 'Checkpoints', 'Game', 'History'] : ['Game', 'Checkpoints']
   return `<nav>${pages.map((name) => {
     const label = name === 'Queue' ? `<span>Feed</span><span>Queue${count ? ' (' + count + ')' : ''}</span>` : name
     const active = name === tab
-    const highlight = !g.mod && name === 'Game' && newActivity
-    const classes = [active ? 'selected' : '', highlight ? 'has-activity' : ''].filter(Boolean).join(' ')
-    return `<button type="button" data-do="nav" data-id="${name}"${classes ? ` class="${classes}"` : ''}${active ? ' aria-current="page"' : ''}${highlight ? ' aria-label="Game, new activity"' : ''}>${label}</button>`
+    const unread = !g.mod && name === 'Game' && !active && unreadCount > 0
+    const badge = unread ? `<span class="unread-count">${unreadCount}</span>` : ''
+    const description = unread ? ` aria-label="Game, ${unreadCount} unread ${unreadCount === 1 ? 'update' : 'updates'}"` : ''
+    return `<button type="button" data-do="nav" data-id="${name}"${active ? ' class="selected" aria-current="page"' : ''}${description}>${label}${badge}</button>`
   }).join('')}</nav>`
 }
-export function render(g, tab, newActivity = false, hideChat = false, feedLimit = feedPageSize) {
+export function render(g, tab, unreadCount = 0, hideChat = false, feedLimit = feedPageSize) {
   if (!g.me && !g.mod) return join()
   const pending = g.mod ? g.claims.filter((c) => c.status === 'pending').length + g.checks.filter((c) => canReviewCheck(g, c)).length : 0
-  const nav = navigation(g, tab, newActivity, pending)
+  const nav = navigation(g, tab, unreadCount, pending)
   const lobby = g.phase === 'lobby'
   const listedTeams = lobby ? g.teams : survivingTeams(g)
   const count = `${listedTeams.length} ${listedTeams.length === 1 ? 'team' : 'teams'}${lobby ? '' : ' left'}`

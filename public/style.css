@@ -294,7 +294,7 @@ nav {
   box-shadow: 0 5px 24px #0009;
 }
 .game:has(nav) {
-  padding-bottom: calc(92px + var(--chat-dock-height) + env(safe-area-inset-bottom));
+  padding-bottom: var(--chat-feed-padding, calc(92px + var(--chat-dock-height) + env(safe-area-inset-bottom)));
 }
 nav button {
   flex: 1;
@@ -316,10 +316,15 @@ nav button.selected:hover:not(:disabled) {
   background: #f6f7f5;
   color: #141515;
 }
-.game-dock nav button.has-activity,
-.game-dock nav button.has-activity:hover {
-  background: var(--lime);
-  color: #101702;
+nav .unread-count {
+  min-width: 1.6em;
+  padding-inline: 0.45em;
+  border-radius: var(--pill-radius);
+  background: #444646;
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
 }
 section {
   padding: 22px 0 0;
@@ -793,11 +798,23 @@ body:has(.picker.expanded) {
   flex: 1;
   min-width: 0;
 }
+.checkpoint-details > .row {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.checkpoint-details > .checkpoint-name {
+  display: block;
+}
 .checkpoint-name {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.checkpoint-name[data-place-floor] {
+  white-space: normal;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .checkpoint-photo {
   flex: 0 0 clamp(76px, 21vw, 112px);
@@ -1001,7 +1018,7 @@ body:has(.picker.expanded) {
   color: var(--ink);
 }
 body:has(.game-feed-page) {
-  min-height: calc(100dvh + 80px - var(--chat-keyboard-inset, 0px));
+  min-height: calc(100dvh + 80px);
 }
 .game-feed-page {
   display: flex;
@@ -1010,7 +1027,7 @@ body:has(.game-feed-page) {
 }
 .game-feed-header {
   position: sticky;
-  top: env(safe-area-inset-top);
+  top: calc(10px + env(safe-area-inset-top));
   z-index: 2;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1293,7 +1310,7 @@ button.feed-card .feed-card-message {
   box-shadow: 0 4px 18px #0009;
 }
 .game:has(.game-photo-button) {
-  padding-bottom: calc(168px + var(--chat-dock-height) + env(safe-area-inset-bottom));
+  padding-bottom: var(--chat-feed-padding, calc(168px + var(--chat-dock-height) + env(safe-area-inset-bottom)));
 }
 #start-game {
   display: grid;

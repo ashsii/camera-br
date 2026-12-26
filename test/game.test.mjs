@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { Game, jpeg } from '../lib/api.mjs'
 import { uid } from '../lib/game.mjs'
-import { opposingTeams, render, teams } from '../public/views.js'
+import { newFeedItemIds, opposingTeams, render, teams } from '../public/views.js'
 
 const sample = Uint8Array.from(
   Buffer.from(
@@ -302,17 +302,18 @@ test('Google landmarks queue as place IDs and keep walking links without storing
   game.tick(game.g.deadline)
   const player = await a.read()
   const gamePage = render(player, 'Game')
-  const checkpointPage = render(player, 'Checkpoints', true)
+  const checkpointPage = render(player, 'Checkpoints')
   assert.match(gamePage, /<div class="game-feed-header"><aside[\s\S]*<\/aside><div class="game-header-tools"><button[^>]*data-do="viewTeams"[^>]*>\s*<span class="teams-left"><span>2 teams left<\/span>[\s\S]*<small>View teams →<\/small><\/button><button[^>]*data-do="filterChat"[^>]*>Hide chat<\/button><\/div><\/div>\s*<section class="event-feed">/)
   assert.doesNotMatch(gamePage, /<h2>Feed<\/h2>/)
   const teamIcons = gamePage.match(/class="teams-left-icons"[^>]*>(.*?)<\/span>/)[1]
   for (const team of player.teams) assert.ok(teamIcons.includes(`/api/image/${team.icon}`))
   assert.match(gamePage, /<div class="game-dock"><form id="feed-chat"[\s\S]*<\/form><button[^>]*data-do="gamePhoto"[^>]*>Upload photo<\/button><nav>/)
-  assert.doesNotMatch(gamePage, /id="live-checkpoint-map"|has-activity|<h2>Teams<\/h2>/)
+  assert.doesNotMatch(gamePage, /id="live-checkpoint-map"|unread-count|<h2>Teams<\/h2>/)
   assert.match(checkpointPage, /destination_place_id=example-place-id/)
+  assert.doesNotMatch(checkpointPage, /data-place-floor|· Level /)
   assert.match(checkpointPage, /id="live-checkpoint-map"/)
   assert.doesNotMatch(checkpointPage, /id="feed-chat"|<h2>Teams<\/h2>/)
-  assert.match(checkpointPage, /class="game-dock">[\s\S]*Upload photo<\/button><nav><button[^>]*data-id="Game" class="has-activity" aria-label="Game, new activity">Game<\/button><button[^>]*data-id="Checkpoints" class="selected" aria-current="page">Checkpoints<\/button><\/nav>/)
+  assert.match(checkpointPage, /class="game-dock">[\s\S]*Upload photo<\/button><nav><button[^>]*data-id="Game">Game<\/button><button[^>]*data-id="Checkpoints" class="selected" aria-current="page">Checkpoints<\/button><\/nav>/)
   const moderatorState = await host.read()
   const moderatorGame = render(moderatorState, 'Game')
   assert.match(moderatorGame, /Current round checkpoints[\s\S]*destination_place_id=example-place-id[\s\S]*<\/aside>/)
@@ -366,6 +367,19 @@ test('saved checkpoint fields are migrated on load without losing the round or p
   assert.deepEqual(db.get('SELECT bytes FROM images WHERE id=?', receipt).bytes, sample)
   assert.equal(new Game(db).g.version, saved.version)
 })
+test('a checkpoint in a multi-storey building keeps its level on the city map', async () => {
+  const { host, a, begin, game } = await setup()
+  const place = { action: 'queueCheckpoint', placeId: 'office-tower-cafe' }
+  await host({ ...place, floor: '<invalid>' }, 400)
+  await host({ ...place, floor: '12' })
+  assert.equal((await host.read()).queue[0].floor, '12')
+  await begin()
+  game.tick(game.g.deadline)
+  for (const client of [a, host]) {
+    const page = render(await client.read(), 'Checkpoints')
+    assert.match(page, /data-place-floor="12">Loading landmark… · Level 12</)
+  }
+})
 test('mall mode scopes the queue and cannot replace a play area with queued checkpoints', async () => {
   const { host, a, begin, game } = await setup()
   const mallPlaceId = 'test-mall'
@@ -380,9 +394,84 @@ test('mall mode scopes the queue and cannot replace a play area with queued chec
   await host({ action: 'setMallMode', placeId: null }, 400)
   await begin()
   game.tick(game.g.deadline)
-  assert.match(render(await a.read(), 'Checkpoints'), /data-place-floor="B2"/)
+  assert.match(render(await a.read(), 'Checkpoints'), /data-place-floor="B2">Loading landmark… · Level B2</)
   await host({ action: 'setMallMode', placeId: null }, 400)
 })
+test('custom maps use the server directory, keep the queue private and retain walking links without a Maps key', async () => {
+  const { host, a, begin, game, db } = await setup()
+  const customMapId = 'emporium-melbourne'
+  const mode = { action: 'setMallMode', customMapId }
+  const add = { action: 'queueCheckpoint', storeId: customMapId + '-G-uniqlo' }
+  await host(add, 400)
+  await a(mode, 403)
+  await host({ ...mode, customMapId: 'unknown' }, 400)
+  await host({ ...mode, placeId: 'mall' }, 400)
+  await host({ action: 'setMallMode', placeId: 'mall' })
+  await host(mode)
+  const lobby = await a.read()
+  assert.equal(lobby.mallPlaceId, null)
+  assert.equal(lobby.customMapId, customMapId)
+  assert.match(render(lobby, 'Checkpoints'), /live-checkpoint-map/)
+  await a(add, 403)
+  await host({ action: 'queueCheckpoint', placeId: 'fake' }, 400)
+  await host({ ...add, storeId: 'invalid' }, 400)
+  await host({ ...add, name: 'Fake name', floor: 'B5' })
+  await host(add, 400)
+  await host({ action: 'setMallMode', placeId: null }, 400)
+  const [queued] = (await host.read()).queue
+  assert.equal(queued.name, 'UNIQLO')
+  assert.equal(queued.floor, 'G')
+  assert.equal(queued.placeId, undefined)
+  assert.equal((await a.read()).queue, undefined)
+  await host({ action: 'removeQueuedCheckpoint', id: queued.id })
+  await host({ action: 'setMallMode', placeId: null })
+  assert.equal((await a.read()).customMapId, null)
+  await host(mode)
+  await host({ action: 'setUpcomingRound', count: 2, seconds: 90 })
+  await host(add)
+  await host({ ...add, storeId: customMapId + '-LG-uniqlo' })
+  await begin()
+  game.tick(game.g.deadline)
+  const player = await a.read()
+  const cards = render(player, 'Checkpoints')
+  assert.ok(cards.indexOf('UNIQLO · Level LG') < cards.indexOf('UNIQLO · Level G'))
+  assert.match(cards, /data-do="locateStore"/)
+  assert.match(cards, /destination=UNIQLO%2C\+Emporium\+Melbourne%2C\+287\+Lonsdale/)
+  assert.doesNotMatch(cards, /destination_place_id|data-place-name|undefined|data-do="queueStore"/)
+  assert.match(render(player, 'Game'), /UNIQLO · Level LG/)
+  await host(add, 400)
+  await host({ action: 'setMallMode', placeId: null }, 400)
+  const { receipt } = await a({ action: 'check', id: player.checkpoints[0].id })
+  assert.match(render(await host.read(), 'Queue'), /UNIQLO · Level G/)
+  await host({ action: 'reviewCheck', id: receipt, approve: true })
+  assert.match(render(await a.read(), 'Game'), /checked in at UNIQLO · Level G/)
+  assert.deepEqual(new Game(db).g.checkpoints, player.checkpoints)
+  await host({ action: 'reset', keep: true })
+  assert.equal((await a.read()).customMapId, customMapId)
+})
+
+test('switching custom maps in the lobby rejects previous locations and supports street-level rounds', async () => {
+  const { host, a, begin, game } = await setup()
+  const select = (customMapId, status) => host({ action: 'setMallMode', customMapId }, status)
+  const add = (storeId, status) => host({ action: 'queueCheckpoint', storeId }, status)
+  await select('royal-arcade')
+  await add('royal-arcade-G-koko-black')
+  await select('bourke-street-mall', 400)
+  await host({ action: 'removeQueuedCheckpoint', id: (await host.read()).queue[0].id })
+  await select('bourke-street-mall')
+  await add('royal-arcade-G-koko-black', 400)
+  await add('bourke-street-mall--royal-arcade')
+  await begin()
+  game.tick(game.g.deadline)
+  const player = await a.read()
+  assert.equal(player.customMapId, 'bourke-street-mall')
+  assert.equal(player.checkpoints[0].floor, '')
+  const html = render(player, 'Checkpoints')
+  assert.match(html, /Royal Arcade<\/h3>/)
+  assert.match(html, /335\+Bourke\+Street/)
+  assert.doesNotMatch(html, /Royal Arcade · Level|This floor only/)
+})
+
 test('rounds consume checkpoints in queue order and wait for a full group', async () => {
   const { game, host, a, begin } = await setup()
   await a({ action: 'setUpcomingRound', count: 2, seconds: 300 }, 403)
@@ -443,6 +532,41 @@ test('per-round settings override queue readiness and timers without changing la
   assert.deepEqual(next.state.roundOverrides, {})
 })
 
+test('unread items count new events and messages once, including a newly pinned message', () => {
+  const old = { id: 'old', kind: 'chat' }
+  const pinnedMessage = { id: 'pinned', kind: 'chat' }
+  const previous = { feed: [old] }
+  const current = {
+    pinnedMessage,
+    feed: [
+      { id: 'round', kind: 'roundStart' },
+      { photo: 'photo', kind: 'checkIn' },
+      { id: 'chat', kind: 'chat' },
+      pinnedMessage, old,
+      { photo: 'archived', kind: 'elimination', archived: true },
+    ],
+  }
+  assert.deepEqual(newFeedItemIds(previous, current, false), new Set(['round', 'photo', 'chat', 'pinned']))
+  assert.deepEqual(newFeedItemIds(previous, current, true), new Set(['round', 'photo', 'pinned']))
+  assert.equal(newFeedItemIds(current, current, false).size, 0)
+  assert.deepEqual(newFeedItemIds(current, { ...current, pinnedMessage: old }, false), new Set(['old']))
+})
+
+test('the player Game counter leaves the selected tab unchanged', async () => {
+  const { a, host, start } = await setup()
+  await start()
+  const player = await a.read()
+  const checkpoints = render(player, 'Checkpoints', 3)
+  assert.match(checkpoints, /data-id="Game" aria-label="Game, 3 unread updates">Game<span class="unread-count">3<\/span><\/button>/)
+  assert.match(checkpoints, /data-id="Checkpoints" class="selected" aria-current="page">Checkpoints<\/button>/)
+  assert.equal(checkpoints.match(/aria-current="page"/g).length, 1)
+  assert.match(render(player, 'Checkpoints', 1), /aria-label="Game, 1 unread update"/)
+  const game = render(player, 'Game', 3)
+  assert.match(game, /data-id="Game" class="selected" aria-current="page">Game<\/button>/)
+  assert.doesNotMatch(game, /unread-count/)
+  assert.doesNotMatch(render(await host.read(), 'Checkpoints', 3), /unread-count/)
+})
+
 test('a round announcement lists its revealed checkpoints and links players to the checkpoint page', async () => {
   const { host, a, begin } = await setup()
   await host({ action: 'setFeedMode', mode: 'off' })
@@ -452,7 +576,7 @@ test('a round announcement lists its revealed checkpoints and links players to t
   await host({ action: 'endRound' })
   const waiting = await a.read()
   assert.equal(waiting.phase, 'waiting')
-  assert.equal(waiting.feed, null)
+  assert.deepEqual(waiting.feed.map((entry) => entry.kind), ['immunityStart', 'gameStart'])
   await host({ action: 'queueCheckpoint', placeId: 'second-place' })
   const [first] = (await a.read()).feed
   assert.equal(first.kind, 'roundStart')
@@ -468,7 +592,7 @@ test('a round announcement lists its revealed checkpoints and links players to t
   await host({ action: 'queueCheckpoint', placeId: 'fourth-place' })
   await host({ action: 'pause' })
   await host({ action: 'replace' })
-  const restarted = (await a.read()).feed
+  const restarted = (await a.read()).feed.filter((entry) => entry.kind === 'roundStart')
   assert.equal(restarted.length, 1)
   assert.equal(restarted[0].id, first.id)
   assert.deepEqual(restarted[0].checkpoints.map((checkpoint) => checkpoint.placeId), ['third-place', 'fourth-place'])
@@ -476,7 +600,7 @@ test('a round announcement lists its revealed checkpoints and links players to t
   await host({ action: 'queueCheckpoint', placeId: 'sixth-place' })
   await host({ action: 'endRound' })
   const feed = (await a.read()).feed
-  assert.deepEqual(feed.map((entry) => entry.round), [2, 1])
+  assert.deepEqual(feed.filter((entry) => entry.kind === 'roundStart').map((entry) => entry.round), [2, 1])
   assert.deepEqual(feed[0].checkpoints.map((checkpoint) => checkpoint.placeId), ['fifth-place', 'sixth-place'])
 })
 test('rounds continue past the old cap while both teams survive', async () => {
@@ -556,12 +680,24 @@ test('immunity waits until all populated teams have confirmed their current grou
   const secondPhoto = await takePhoto(second.id)
   const replacement = await takePhoto(first.id)
   await host({ action: 'start', photos: [firstPhoto, secondPhoto] }, 400)
+  assert.deepEqual((await a.read()).feed, [])
   const started = await host({ action: 'start', photos: [replacement, secondPhoto], immunity: 45 })
   assert.equal(game.g.phase, 'immunity')
-  assert.match(render(started.state, 'Queue'), /<h2>Immunity<\/h2>/)
-  assert.match(render(await a.read(), 'Game'), /<h2>Immunity<\/h2>/)
+  const player = await a.read()
+  for (const [state, tab] of [[started.state, 'Queue'], [player, 'Game']]) {
+    assert.deepEqual(state.feed.map(({ kind, message }) => [kind, message]), [
+      ['immunityStart', 'Immunity started.'],
+      ['gameStart', 'Game started.'],
+    ])
+    const page = render(state, tab, false, true)
+    assert.match(page, /<h2>Immunity<\/h2>/)
+    assert.match(page, /class="feed-result"><strong>Game started\.<\/strong>[\s\S]*class="feed-result"><strong>Immunity started\.<\/strong>/)
+  }
   assert.equal(game.g.settings.immunity, 45)
   assert.equal(game.g.deadline - started.state.now, 45_000)
+  await host({ action: 'pause' })
+  await host({ action: 'resume' })
+  assert.deepEqual((await a.read()).feed, player.feed)
 })
 test('only the moderator can end immunity and a round early, using normal expiry rules', async () => {
   const { game, host, a, b, queue, begin } = await setup()
@@ -1274,10 +1410,10 @@ test('chat uses the signed-in sender and appears in the feed and in game history
   await start()
   await host({ action: 'reset', keep: false })
   const reset = await host.read()
-  assert.deepEqual(reset.feed.map(({ kind, archived }) => ({ kind, archived })), [
-    { kind: 'gameResult', archived: true }, { kind: 'roundStart', archived: true },
-    { kind: 'chat', archived: true }, { kind: 'chat', archived: true },
-  ])
+  assert.ok(reset.feed.every((entry) => entry.archived))
+  assert.equal(reset.feed.filter((entry) => entry.kind === 'chat').length, 2)
+  assert.deepEqual(reset.feed.map((entry) => entry.kind).filter((kind) => kind !== 'chat'),
+    ['gameResult', 'roundStart', 'immunityStart', 'gameStart'])
   assert.match(render(reset, 'Queue'), /Meet at &lt;north gate&gt;[\s\S]*Sounds good[\s\S]*class="feed-result"><strong>Game ended early\.<\/strong>/)
   assert.doesNotMatch(render(reset, 'Queue'), /data-do="pinChat"/)
   assert.match(render(reset, 'History'), /class="chat-bubble"><span class="player-name">Sam<\/span> Meet at &lt;north gate&gt;/)
@@ -1288,6 +1424,7 @@ test('moderator controls when players can see check-in photos in the event feed'
   await host({ action: 'saveTeam', team: game.g.teams[0].id, name: 'dfsa' })
   await host({ action: 'saveTeam', team: game.g.teams[1].id, name: 'Blue' })
   await start()
+  const announcements = ['roundStart', 'immunityStart', 'gameStart']
   const moderator = await host.read()
   assert.equal(moderator.feedMode, 'both')
   assert.match(render(moderator, 'Game'), /<option value="both" selected>Eliminations and check-ins<\/option>/)
@@ -1296,13 +1433,13 @@ test('moderator controls when players can see check-in photos in the event feed'
   const upload = { action: 'check', id: game.g.checkpoints[0].id }
   const denied = await a(upload)
   await b.read('image/' + denied.receipt, 403)
-  const emptyFeed = await b.read()
-  assert.deepEqual(emptyFeed.feed.map((entry) => entry.kind), ['roundStart'])
-  assert.doesNotMatch(render(emptyFeed, 'Game'), /No events yet\./)
-  assert.match(render(emptyFeed, 'Game'), /id="feed-chat"/)
+  const feedBeforeApproval = await b.read()
+  assert.deepEqual(feedBeforeApproval.feed.map((entry) => entry.kind), announcements)
+  assert.doesNotMatch(render(feedBeforeApproval, 'Game'), /No events yet\./)
+  assert.match(render(feedBeforeApproval, 'Game'), /id="feed-chat"/)
   await b.read('image/' + denied.receipt, 403)
   await host({ action: 'reviewCheck', id: denied.receipt, approve: false })
-  assert.deepEqual((await b.read()).feed.map((entry) => entry.kind), ['roundStart'])
+  assert.deepEqual((await b.read()).feed.map((entry) => entry.kind), announcements)
   await b.read('image/' + denied.receipt, 403)
   const check = await a(upload)
   await host({ action: 'reviewCheck', id: check.receipt, approve: true })
@@ -1312,7 +1449,7 @@ test('moderator controls when players can see check-in photos in the event feed'
   assert.equal((await host({ action: 'setFeedMode', mode: 'tags' })).state.feedMode, 'eliminations')
   await b.read('image/' + check.receipt, 403)
   const elimination = await a({ action: 'eliminate', id: game.g.teams[1].id })
-  assert.deepEqual((await b.read()).feed.map((entry) => entry.kind), ['roundStart'])
+  assert.deepEqual((await b.read()).feed.map((entry) => entry.kind), announcements)
   await host({ action: 'review', id: game.g.claims[0].id, approve: true })
   const eliminated = (await b.read()).feed.find((entry) => entry.kind === 'elimination')
   assert.equal(eliminated.photo, elimination.receipt)
@@ -1321,7 +1458,7 @@ test('moderator controls when players can see check-in photos in the event feed'
 
   await host({ action: 'setFeedMode', mode: 'both' })
   const combined = await b.read()
-  assert.equal(combined.feed.length, 4)
+  assert.deepEqual(combined.feed.map((entry) => entry.kind).sort(), ['checkIn', 'elimination', 'gameResult', ...announcements].sort())
   assert.match(render(combined, 'Game'), /Round status[\s\S]*aria-label="Feed"[\s\S]*data-do="photo"/)
   const feedHTML = render(combined, 'Game')
   assert.match(feedHTML, new RegExp('class="feed-card"[^>]*data-id="' + check.receipt + '"'))
@@ -1337,7 +1474,7 @@ test('moderator controls when players can see check-in photos in the event feed'
     { message: 'dfsa checked in', placeId: 'test-landmark' },
   ])
   const disabled = await host({ action: 'setFeedMode', mode: 'off' })
-  assert.deepEqual(disabled.state.feed.map(({ kind }) => kind).sort(), ['chat', 'gameResult', 'roundStart'])
+  assert.deepEqual(disabled.state.feed.map(({ kind }) => kind).sort(), ['chat', 'gameResult', ...announcements].sort())
   const hiddenChat = render(await b.read(), 'Game', false, true)
   assert.match(hiddenChat, /class="feed-result">/)
   assert.doesNotMatch(hiddenChat, /A regular chat message/)

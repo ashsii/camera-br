@@ -1,3 +1,6 @@
+export const validFloor = (floor) =>
+  typeof floor === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} .-]{0,23}$/u.test(floor)
+
 // Maps JS doesn't expose an indoor level selector. Use explicit floor information
 // only: a shop or suite number isn't necessarily on the corresponding level.
 export function placeFloor(place) {
@@ -13,7 +16,8 @@ export function placeFloor(place) {
   const value = raw.toUpperCase().replace(/\b(?:LEVEL|FLOOR|LVL)\b/g, '').trim()
     .replace(/^(\d+)(ST|ND|RD|TH)$/, '$1').replace(/^L(?=\d)/, '')
   const aliases = { 'LOWER GROUND': 'LG', 'UPPER GROUND': 'UG', GROUND: 'G', GD: 'G', BASEMENT: 'B1', MEZZANINE: 'M' }
-  return aliases[value] || value.replace(/^-/, 'B').replace(/^(B?)0+(?=\d)/, '$1')
+  const floor = aliases[value] || value.replace(/^-/, 'B').replace(/^(B?)0+(?=\d)/, '$1')
+  return validFloor(floor) ? floor : ''
 }
 
 function floorRank(floor) {

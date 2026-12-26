@@ -1,0 +1,248 @@
+.map-choice {
+  display: grid;
+  gap: 3px;
+}
+.map-choice[aria-pressed=true] {
+  border-color: var(--lime);
+  color: var(--lime);
+}
+html:has(.indoor:not(.expanded)) {
+  scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom));
+}
+.indoor {
+  --live: var(--lime);
+  --queue: #90ceff;
+  margin: 12px 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.indoor.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  background: #080a0b;
+  margin: 0;
+  padding: calc(8px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+.indoor.expanded > * {
+  flex-shrink: 0;
+}
+body:has(.indoor.expanded) {
+  overflow: hidden;
+}
+.indoor-heading h3 {
+  font-size: 1.2rem;
+}
+.indoor .mall-levels {
+  margin: 0;
+}
+.indoor .mall-levels button {
+  position: relative;
+}
+.indoor .mall-levels i {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  right: 4px;
+  top: 4px;
+  background: var(--live);
+  border-radius: 50%;
+}
+.indoor .mall-levels [aria-pressed=true] i {
+  background: #141515;
+}
+.floor-stage {
+  width: 100%;
+  border-radius: 16px;
+  border: 1px solid #3b434b;
+  background-color: #181e24;
+  background-image: radial-gradient(#2c333a 1px, transparent 1px);
+  background-size: 16px 16px;
+  aspect-ratio: clamp(0.85, var(--plan-ratio, 1.08), 1.45);
+  min-height: 270px;
+  overflow: hidden;
+}
+.expanded .floor-stage {
+  aspect-ratio: auto;
+  flex: 1 0 240px;
+}
+.floor-stage svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.floor-stage svg:active {
+  cursor: grabbing;
+}
+.floor-stage svg:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: -3px;
+}
+.floor-stage .walkway {
+  fill: #414b56;
+  stroke: #667181;
+  stroke-width: 2;
+}
+.floor-stage text {
+  text-anchor: middle;
+  dominant-baseline: central;
+  pointer-events: none;
+  font-family: Arial, sans-serif;
+  font-weight: bold;
+}
+.floor-stage .map-sign {
+  font-size: 25px;
+  letter-spacing: 3px;
+  fill: #c7d1db;
+}
+.map-symbol rect {
+  fill: #1c232b;
+}
+.map-symbol path {
+  stroke: #f3f6fc;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.unit {
+  cursor: pointer;
+  fill: #e0e5ea;
+}
+.unit text {
+  fill: #202831;
+}
+.unit.anchor {
+  fill: #c2c9f5;
+}
+.unit.dining {
+  fill: #f1d5b5;
+}
+.unit.live {
+  fill: var(--live);
+}
+.unit.queued {
+  fill: var(--queue);
+}
+.unit.chosen {
+  fill: #ffd359;
+}
+.unit:is(.live, .queued, .chosen) :is(rect, path) {
+  stroke: #171923;
+  stroke-width: 3;
+}
+.unit:is(:focus-visible, :hover) :is(rect, path) {
+  stroke: #191f28;
+  stroke-width: 5;
+}
+.map-tools .actions,
+.draw-controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: nowrap;
+}
+.map-tools .actions {
+  flex: none;
+}
+.map-tools button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 4px 8px;
+}
+.floor-summary {
+  color: #c2c8cf;
+  font-size: 0.84rem;
+  line-height: 1.6;
+  text-wrap: balance;
+}
+.live-key, .queue-key {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  gap: 4px;
+}
+.live-key::before, .queue-key::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: var(--live);
+}
+.queue-key::before {
+  background: var(--queue);
+}
+.draw-controls {
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+}
+.draw-controls strong {
+  margin-right: auto;
+}
+.draw-controls button {
+  padding-inline: 10px;
+}
+.indoor input {
+  margin: 0;
+}
+.store-results:empty {
+  display: none;
+}
+.store-results {
+  overflow-y: auto;
+  max-height: 38dvh;
+  overscroll-behavior: contain;
+}
+.indoor.expanded .store-results {
+  flex-shrink: 1;
+  min-height: min(115px, 30dvh);
+}
+.floor-filter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+.floor-filter label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.85rem;
+}
+.store-row {
+  border-top: 1px solid var(--line);
+  padding: 8px 0;
+}
+.store-row button.flat {
+  color: var(--ink);
+  display: block;
+  min-height: 0;
+  padding: 4px 0;
+  font-size: 1rem;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.store-row a {
+  font-size: 0.88rem;
+}
+.store-row div > small,
+.checkpoint-details .warn {
+  display: block;
+}
+.map-note {
+  line-height: 1.45;
+}
+#checkpoints > .row:has([data-do="chooseCustomMap"]),
+#checkpoints > .row .actions {
+  flex-wrap: wrap;
+}

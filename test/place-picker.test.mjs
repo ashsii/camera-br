@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { candidate, compareFloors, insideMall, placeFloor } from '../public/place-picker.js'
+import { checkpointLabel } from '../public/views.js'
 
 test('floor component takes precedence over formatted address and shop number', () => {
   const point = candidate({
@@ -11,6 +12,11 @@ test('floor component takes precedence over formatted address and shop number', 
   assert.equal(point.floor, '3')
   assert.equal(point.placeId, 'store')
   assert.equal(point.name, 'Books')
+  assert.equal(checkpointLabel(point), 'Books · Level 3')
+})
+
+test('unsupported floor metadata leaves the checkpoint usable without a level', () => {
+  assert.equal(candidate({ addressComponents: [{ types: ['floor'], longText: '???' }] }).floor, '')
 })
 
 test('mall address floor notation is normalized without guessing from unit numbers', () => {
