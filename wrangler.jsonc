@@ -1,0 +1,12 @@
+{
+  "name": "camera-br",
+  "main": "worker.mjs",
+  "compatibility_date": "2025-10-01",
+  "assets": { "directory": "./public", "run_worker_first": ["/api/*"] },
+  "durable_objects": { "bindings": [{ "name": "MATCH", "class_name": "Match" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Match"] }],
+  "vars": {
+    "CF_ANALYTICS_ACCOUNT_ID": "d4d7475ffc9038180b21aa6af722b648",
+    "CF_USAGE_OWNER_KEY": "000353"
+  }
+}

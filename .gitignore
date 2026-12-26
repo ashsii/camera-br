@@ -1,0 +1,14 @@
+.local/
+.env*
+!.env.example
+.dev.vars*
+.wrangler/
+node_modules/
+*.sqlite*
+*.log
+*.zip
+*.jpg
+*.jpeg
+*.heic
+Thumbs.db
+.DS_Store

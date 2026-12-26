@@ -1,0 +1,12 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Camera BR: local game",
+			"type": "shell",
+			"command": ".\\start.cmd",
+			"isBackground": true,
+			"problemMatcher": []
+		}
+	]
+}
